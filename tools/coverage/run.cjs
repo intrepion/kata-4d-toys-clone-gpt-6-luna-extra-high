@@ -64,6 +64,7 @@ if (process.env.FOURTH_ROOM_COVERAGE_DIR) {
       map.merge(raw);
     }
     if (!observed) throw new Error('No authored source counters observed.');
+    if (process.argv[2]) fs.writeFileSync(path.resolve(process.argv[2]), JSON.stringify(map.toJSON()));
     for (const kind of ['lines', 'branches']) {
       const { covered, total } = map.getCoverageSummary()[kind];
       console.log(`First-party app ${kind}: ${covered}/${total} (${(100 * covered / total).toFixed(2)}%)`);
