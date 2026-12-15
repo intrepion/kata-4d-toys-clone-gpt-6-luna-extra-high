@@ -1,6 +1,6 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function boot(){
- const nodes=new Map();let next,now=100,strokes=0,rect={left:0,top:0,width:800,height:600}; const sounds=[];
+function boot({legacyAudio=false,random=.5}={}){
+ const nodes=new Map();let next,now=100,strokes=0,rect={left:0,top:0,width:800,height:600}; const sounds=[],arcRadii=[];
  class E {
    hidden=false;events={};attrs={};style={};dataset={};value='0';marks=new Set();
    classList={add:(...m)=>m.forEach(x=>this.marks.add(x)),remove:(...m)=>m.forEach(x=>this.marks.delete(x)),toggle:(k,v)=>v?this.marks.add(k):this.marks.delete(k)};
@@ -13,19 +13,19 @@ function boot(){
  }
  const el=id=>{if(!nodes.has(id))nodes.set(id,new E());return nodes.get(id)};
  const cards=['hypercube','hypersphere','simplex','cross'].map(shape=>Object.assign(new E(),{dataset:{shape}}));
- const ctx=new Proxy({createLinearGradient(){return {addColorStop(){}}},createRadialGradient(){return {addColorStop(){}}},stroke(){strokes++}},{get:(o,k)=>o[k]??(()=>{})});
+ const ctx=new Proxy({createLinearGradient(){return {addColorStop(){}}},createRadialGradient(){return {addColorStop(){}}},stroke(){strokes++},arc(_x,_y,r){arcRadii.push(r)}},{get:(o,k)=>o[k]??(()=>{})});
  el('world').getContext=()=>ctx;
  const document={getElementById:el,querySelectorAll:()=>cards,querySelector:()=>cards.find(c=>c.marks.has('selected'))};
  const window=Object.assign(new E(),{devicePixelRatio:3});
- window.AudioContext=class {
+ window[legacyAudio?"webkitAudioContext":"AudioContext"]=class {
    state='suspended'; currentTime=0; destination={};
    resume(){this.state='running'}
    createOscillator(){return {frequency:{setValueAtTime:f=>sounds.push(f)},connect(){},start(){},stop(){}}}
    createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){}}}
  };
- const context=vm.createContext({document,window,performance:{now:()=>now},requestAnimationFrame(fn){next=fn}});
+ const context=vm.createContext({document,window,Math:Object.assign(Object.create(Math),{random:()=>random}),performance:{now:()=>now},requestAnimationFrame(fn){next=fn}});
  vm.runInContext(fs.readFileSync('game.js','utf8'),context);
- return {el,cards,window,document,sounds,resize(width,height){rect={...rect,width,height};window.emit("resize")},frame(){now+=16;next(now)},strokes:()=>strokes};
+ return {el,cards,window,document,sounds,arcRadii,resize(width,height){rect={...rect,width,height};window.emit("resize")},frame(ms=16){now+=ms;next(now)},strokes:()=>strokes};
 }
 test('shape, slice, pause and reset controls update the actual toybox entry',()=>{
  const b=boot(),e=b.el;
@@ -96,4 +96,56 @@ test('focused controls suppress global shortcuts; scene recovers after zero-size
  e('soundButton').emit('click');e('pauseButton').emit('click');b.frame();
  assert.equal(e('pauseText').textContent,'RESUME');e('pauseButton').emit('click');b.frame();
  assert.equal(e('pauseText').textContent,'PAUSE');assert.deepEqual(b.sounds,[660,390,560]);
+});
+
+test('grabbing a projected toy selects its shape and releases a throw',()=>{
+ const b=boot({legacyAudio:true}),e=b.el,w=e('canvasWrap');
+ const hit={clientX:365,clientY:137,pointerId:4,button:0,pointerType:'mouse'};
+ e('soundButton').emit('click');
+ w.emit('pointermove',hit);w.emit('pointerup',hit);
+ w.emit('pointerdown',hit);assert.equal(w.capture,4);
+ assert.ok(e('gestureHint').marks.has('hidden'));
+ w.emit('pointermove',{...hit,clientX:366});w.emit('pointerup',hit);
+ assert.deepEqual(b.sounds,[660]);
+ w.emit('pointerdown',hit);w.emit('pointermove',{...hit,clientX:760,clientY:140});
+ w.emit('pointerup',hit);assert.equal(w.capture,undefined);assert.equal(b.sounds.at(-1),760);
+ for(let i=0;i<50;i++)b.frame(40);
+ assert.equal(e('toyCount').textContent,'01');
+});
+
+test('negative slices, near tangency, and no selected card keep the display usable',()=>{
+ const b=boot(),e=b.el;
+ const sphere=b.cards.find(c=>c.dataset.shape==='hypersphere');
+ sphere.emit('click');e('pauseButton').emit('click');
+ e('sliceSlider').value='-1.279999';e('sliceSlider').emit('input');
+ b.arcRadii.length=0;b.frame();
+ assert.match(e('sliceReadout').innerHTML,/−1\.28/);
+ assert.ok(b.arcRadii.includes(4),'a near-tangent sphere draws its point marker');
+ e('addToyButton').emit('click');b.frame();assert.equal(e('toyCount').textContent,'02');
+ e('clearButton').emit('click');
+ for(const card of b.cards)card.marks.delete('selected');
+ e('addToyButton').emit('click');b.frame();assert.match(e('worldObjectLabel').innerHTML,/HYPERCUBE/);
+ e('clearButton').emit('click');e('resetButton').emit('click');b.frame();
+ assert.match(e('worldObjectLabel').innerHTML,/HYPERCUBE/);
+ const count=e('toyCount').textContent;
+ sphere.dataset.shape='bad-fixture';sphere.emit('click');b.frame();
+ assert.equal(e('toyCount').textContent,count);
+ e('gravityToggle').emit('click');e('spinToggle').emit('click');b.frame();
+ e('canvasWrap').emit('wheel',{deltaY:-100});b.frame();assert.equal(e('zoomReadout').textContent,'106%');
+});
+
+test('overlapping toys remain selectable and coplanar cube edges redraw',()=>{
+ const b=boot(),e=b.el;
+ e('pauseButton').emit('click');
+ b.cards.find(c=>c.dataset.shape==='hypersphere').emit('click');
+ e('addToyButton').emit('click');b.frame();
+ assert.equal(e('toyCount').textContent,'02');
+ const hit={clientX:365,clientY:137,pointerId:1,button:0,pointerType:'mouse'};
+ e('canvasWrap').emit('pointerdown',hit);e('canvasWrap').emit('pointerup',hit);b.frame();
+ assert.match(e('worldObjectLabel').innerHTML,/^01/);
+ b.cards.find(c=>c.dataset.shape==='hypercube').emit('click');
+ e('spinToggle').emit('click');
+ for(const name of ['xwSlider','ywSlider']) {e(name).value='0';e(name).emit('input');}
+ e('sliceSlider').value='0.68';e('sliceSlider').emit('input');
+ const strokes=b.strokes();b.frame();assert.ok(b.strokes()>strokes);
 });
